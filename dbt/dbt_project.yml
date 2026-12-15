@@ -1,0 +1,49 @@
+name: finops
+version: "0.1.0"
+config-version: 2
+profile: finops
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Your name as the banks print it, comma-separated if it appears in more
+  # than one form (e.g. full name and a truncated version). Used to detect
+  # transfers between your own accounts. Comes from an env var so it is never
+  # committed to this public repo.
+  owner_name: "{{ env_var('FINOPS_OWNER_NAME', '') }}"
+  timezone: "Asia/Jakarta"
+
+models:
+  finops:
+    staging:
+      +schema: staging
+      +materialized: view
+    intermediate:
+      +schema: intermediate
+      +materialized: view
+    marts:
+      +schema: marts
+      +materialized: table
+
+seeds:
+  finops:
+    +schema: reference
+    categories:
+      +column_types:
+        category: text
+        flow_kind: text
+        description: text
+    category_rules:
+      +column_types:
+        priority: integer
+        pattern: text
+        applies_to: text
+        category: text
+
+flags:
+  send_anonymous_usage_stats: false

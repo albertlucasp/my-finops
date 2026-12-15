@@ -1,0 +1,7 @@
+txn_date,account,direction,amount,counterparty,category,note
+2026-12-01,gopay,debit,23000,Ojek ride,Transport & fuel,office commute
+2026-12-01,cash,debit,15000,Street food stall,Food & drinks,lunch
+2026-12-02,gopay,debit,45000,Food delivery,Food & drinks,dinner
+2026-12-03,jago,credit,250000,Freelance client,Side income,tutoring session
+2026-12-04,ovo,debit,100000,Phone credit,Bills & subscriptions,monthly data plan
+2026-12-05,cash,debit,30000,Laundry,Groceries & daily needs,

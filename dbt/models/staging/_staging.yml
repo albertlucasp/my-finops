@@ -1,0 +1,30 @@
+version: 2
+
+models:
+  - name: stg_bank__transactions
+    description: Successful bank transactions parsed from notification emails.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: amount
+        data_tests: [not_null]
+      - name: direction
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["debit", "credit"]
+
+  - name: stg_manual__transactions
+    description: Manually entered transactions.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: amount
+        data_tests: [not_null]
+      - name: manual_category
+        description: Optional. When set it must be a category from the categories seed.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('categories')
+                field: category

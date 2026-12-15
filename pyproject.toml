@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "finops"
+version = "0.1.0"
+description = "Personal spending & income pipeline: Gmail bank notifications -> Postgres -> dbt"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "beautifulsoup4~=4.12",
+  "google-api-python-client~=2.150",
+  "google-auth~=2.35",
+  "google-auth-oauthlib~=1.2",
+  "psycopg[binary]~=3.2",
+  "python-dotenv~=1.0",
+  "tzdata",
+]
+
+[project.optional-dependencies]
+dbt = ["dbt-core>=1.10,<2", "dbt-postgres>=1.9,<2"]
+dev = ["pytest>=8.3", "ruff>=0.8"]
+
+[project.scripts]
+finops = "finops.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: needs a real Postgres (DATABASE_URL / SUPABASE_DB_* env vars)"]

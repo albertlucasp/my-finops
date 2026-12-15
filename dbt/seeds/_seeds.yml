@@ -1,0 +1,31 @@
+version: 2
+
+seeds:
+  - name: categories
+    description: The list of categories and whether each one is income, expense or a transfer.
+    columns:
+      - name: category
+        data_tests: [unique, not_null]
+      - name: flow_kind
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["income", "expense", "transfer"]
+
+  - name: category_rules
+    description: >
+      Pattern rules (SQL ILIKE) matched against counterparty + detail.
+      Lowest priority number wins. Only generic, public merchant names belong
+      here because this repo is public.
+    columns:
+      - name: category
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('categories')
+                field: category
+      - name: applies_to
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["debit", "credit", "any"]

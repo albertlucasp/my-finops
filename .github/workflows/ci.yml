@@ -1,0 +1,61 @@
+# Runs on every push and pull request. It never touches your real data:
+# it starts a throwaway Postgres, loads synthetic emails into it, and builds
+# every dbt model and test on top.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+
+    env:
+      SUPABASE_DB_HOST: localhost
+      SUPABASE_DB_PORT: "5432"
+      SUPABASE_DB_NAME: postgres
+      SUPABASE_DB_USER: postgres
+      SUPABASE_DB_PASSWORD: postgres
+      SUPABASE_DB_SSLMODE: disable
+      FINOPS_INTEGRATION: "1"
+      # The fake owner used in the synthetic test emails, not a real person.
+      FINOPS_OWNER_NAME: ANDI PRATAMA
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: pip install -e ".[dev,dbt]"
+
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Unit and integration tests
+        run: pytest -v
+
+      - name: dbt build on the synthetic data
+        working-directory: dbt
+        run: dbt build

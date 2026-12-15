@@ -1,0 +1,45 @@
+priority,pattern,applies_to,category
+10,%DOMPET ANAK BANGSA%,credit,Own account transfer
+10,%GOPAY TOPUP%,debit,E-wallet top-up
+10,%TOP UP%,debit,E-wallet top-up
+10,%TOPUP%,debit,E-wallet top-up
+20,%INDOMARET%,debit,Groceries & daily needs
+20,%ALFAMART%,debit,Groceries & daily needs
+20,%ALFAMIDI%,debit,Groceries & daily needs
+20,%SUPERINDO%,debit,Groceries & daily needs
+20,%HYPERMART%,debit,Groceries & daily needs
+20,%LAWSON%,debit,Groceries & daily needs
+20,%PERTAMINA%,debit,Transport & fuel
+20,%SPBU%,debit,Transport & fuel
+20,%SHELL%,debit,Transport & fuel
+20,%PARKIR%,debit,Transport & fuel
+20,%KAI %,debit,Transport & fuel
+20,%MRT%,debit,Transport & fuel
+20,%TRANSJAKARTA%,debit,Transport & fuel
+20,%STARBUCKS%,debit,Food & drinks
+20,%KOPI%,debit,Food & drinks
+20,%COFFEE%,debit,Food & drinks
+20,%CAFE%,debit,Food & drinks
+20,%WARUNG%,debit,Food & drinks
+20,%RESTO%,debit,Food & drinks
+20,%BAKSO%,debit,Food & drinks
+20,%MCDONALD%,debit,Food & drinks
+20,%KFC%,debit,Food & drinks
+20,%TELKOMSEL%,debit,Bills & subscriptions
+20,%INDOSAT%,debit,Bills & subscriptions
+20,%XL AXIATA%,debit,Bills & subscriptions
+20,%PLN%,debit,Bills & subscriptions
+20,%BPJS%,debit,Bills & subscriptions
+20,%NETFLIX%,debit,Bills & subscriptions
+20,%SPOTIFY%,debit,Bills & subscriptions
+20,%TOKOPEDIA%,debit,Shopping
+20,%SHOPEE%,debit,Shopping
+20,%LAZADA%,debit,Shopping
+20,%APOTEK%,debit,Health
+20,%KIMIA FARMA%,debit,Health
+20,%GUARDIAN%,debit,Health
+20,%GRAMEDIA%,debit,Education
+20,%UDEMY%,debit,Education
+20,%COURSERA%,debit,Education
+20,%CGV%,debit,Entertainment
+20,%CINEMA XXI%,debit,Entertainment

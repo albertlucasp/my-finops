@@ -1,0 +1,38 @@
+version: 2
+
+models:
+  - name: fct_transactions
+    description: One row per money movement, classified. Start every question here.
+    columns:
+      - name: transaction_id
+        description: "'gmail:<message id>', 'gmail:<message id>:fee' or 'manual:<id>'."
+        data_tests: [unique, not_null]
+      - name: txn_date
+        data_tests: [not_null]
+      - name: amount
+        data_tests: [not_null]
+      - name: flow_kind
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["income", "expense", "transfer"]
+
+  - name: mart_monthly_cashflow
+    description: Income, spending, net and savings rate per month (transfers excluded).
+    columns:
+      - name: txn_month
+        data_tests: [unique, not_null]
+
+  - name: mart_monthly_spend_by_category
+    description: Spending per month and category, with each category's share of the month.
+    data_tests:
+      - dbt_utils_free_unique_combination:
+          arguments:
+            columns: ["txn_month", "category"]
+    columns:
+      - name: category
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('categories')
+                field: category

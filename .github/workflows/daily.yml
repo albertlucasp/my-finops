@@ -1,0 +1,76 @@
+# The production pipeline: once a day, read new bank emails into Supabase,
+# then rebuild the dbt models and run every data test.
+name: Daily pipeline
+
+on:
+  schedule:
+    # 23:00 UTC = 06:00 in Jakarta, so the numbers are ready by breakfast.
+    # GitHub may start scheduled jobs a few minutes late; that's fine here.
+    - cron: "0 23 * * *"
+  workflow_dispatch: {}   # adds a "Run workflow" button for manual runs
+
+# Never let two runs overlap: both would read the same watermark.
+concurrency:
+  group: daily-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      SUPABASE_DB_HOST: ${{ secrets.SUPABASE_DB_HOST }}
+      SUPABASE_DB_PORT: "5432"
+      SUPABASE_DB_NAME: postgres
+      SUPABASE_DB_USER: ${{ secrets.SUPABASE_DB_USER }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_DB_SSLMODE: require
+      GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+      GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+      GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+      FINOPS_OWNER_NAME: ${{ secrets.FINOPS_OWNER_NAME }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: pip install -e ".[dbt]"
+
+      - name: Apply database migrations
+        run: finops migrate
+
+      # Exit code 2 means "loaded fine, but some emails failed to parse".
+      # We still want dbt to run on everything that did load, so we record
+      # the code and fail the job at the very end instead of here.
+      - name: Ingest bank emails
+        id: ingest
+        run: |
+          set +e
+          finops ingest -v
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then exit "$code"; fi
+
+      - name: Build models and run data tests
+        working-directory: dbt
+        run: dbt build
+
+      - name: Check data freshness
+        working-directory: dbt
+        run: dbt source freshness
+
+      - name: Fail if any email could not be parsed
+        if: steps.ingest.outputs.exit_code == '2'
+        run: |
+          echo "::error::Some bank emails failed to parse. They are stored in raw.gmail_messages with parse_status = 'failed'. Fix the parser, then run 'finops reparse'."
+          exit 1

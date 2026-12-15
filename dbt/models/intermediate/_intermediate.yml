@@ -1,0 +1,32 @@
+version: 2
+
+models:
+  - name: int_transactions__unioned
+    description: Bank rows, their fees as separate rows, and manual rows in one shape.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+
+  - name: int_transactions__classified
+    description: Every transaction with a category, flow_kind and where the category came from.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: category
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('categories')
+                field: category
+      - name: flow_kind
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["income", "expense", "transfer"]
+      - name: category_source
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["manual", "structure", "rule", "default"]

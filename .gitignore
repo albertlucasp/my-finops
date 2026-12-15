@@ -1,0 +1,22 @@
+# Secrets: never commit these
+.env
+client_secret*.json
+token*.json
+
+# Your real manual entries stay local (the example file is committed)
+data/*.csv
+!data/manual_transactions.example.csv
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# dbt
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+dbt/.user.yml
