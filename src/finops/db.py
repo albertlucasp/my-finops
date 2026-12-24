@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import csv
 import hashlib
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -24,6 +26,8 @@ from psycopg.types.json import Jsonb
 from finops.models import EmailMessage, ParsedTransaction
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
+# Any fixed 64-bit number works; it just has to be the same everywhere.
+SYNC_LOCK_KEY = 72_646_001
 
 
 class Repository(Protocol):
@@ -43,6 +47,17 @@ class Repository(Protocol):
     def finish_run(
         self, run_id: int, status: str, stats: dict[str, int], error: str | None
     ) -> None: ...
+
+
+class SyncRepository(Repository, Protocol):
+    """The extra state the push path needs on top of the batch path."""
+
+    def get_history_id(self, source: str) -> int | None: ...
+    def set_history_id(self, source: str, history_id: int) -> None: ...
+    def record_watch(
+        self, source: str, history_id: int, expiration: datetime, label_ids: list[str]
+    ) -> None: ...
+    def sync_lock(self) -> AbstractContextManager[None]: ...
 
 
 def connect(conninfo: str) -> psycopg.Connection:
@@ -176,6 +191,63 @@ class PostgresRepository:
             (list(statuses),),
         ).fetchall()
         return [EmailMessage(*r) for r in rows]
+
+    # -- Gmail push state (see sql/migrations/002_realtime.sql) -----------
+    def get_history_id(self, source: str) -> int | None:
+        row = self.conn.execute(
+            "select history_id from ops.gmail_sync_state where source = %s", (source,)
+        ).fetchone()
+        return int(row[0]) if row else None
+
+    def set_history_id(self, source: str, history_id: int) -> None:
+        # Same rule as the time watermark: GREATEST() so it never moves back,
+        # even if an old, retried notification is processed late.
+        with self.conn.transaction():
+            self.conn.execute(
+                """insert into ops.gmail_sync_state (source, history_id) values (%s, %s)
+                   on conflict (source) do update set
+                       history_id = greatest(ops.gmail_sync_state.history_id,
+                                             excluded.history_id),
+                       updated_at = now()""",
+                (source, history_id),
+            )
+
+    def record_watch(
+        self, source: str, history_id: int, expiration: datetime, label_ids: list[str]
+    ) -> None:
+        """Remember when the Gmail watch expires. The history id is NOT moved here:
+        if we jumped it forward on every renewal, mail that arrived since the last
+        processed change would be skipped."""
+        with self.conn.transaction():
+            self.conn.execute(
+                """insert into ops.gmail_sync_state
+                       (source, history_id, watch_expiration, watch_label_ids)
+                   values (%s, %s, %s, %s)
+                   on conflict (source) do update set
+                       watch_expiration = excluded.watch_expiration,
+                       watch_label_ids = excluded.watch_label_ids,
+                       updated_at = now()""",
+                (source, history_id, expiration, ",".join(label_ids) or None),
+            )
+
+    @contextmanager
+    def sync_lock(self) -> Iterator[None]:
+        """Only one sync at a time, across processes and machines.
+
+        The push service and the daily batch job can run at the same moment,
+        and both move the same watermarks. A Postgres advisory lock is a named
+        mutex that lives in the database, so it works no matter where the code
+        runs. The session waits (up to the statement timeout) instead of
+        failing, because a short wait is the right answer to a burst of
+        notifications.
+        """
+        self.conn.execute("set statement_timeout = '120s'")
+        self.conn.execute("select pg_advisory_lock(%s)", (SYNC_LOCK_KEY,))
+        try:
+            yield
+        finally:
+            self.conn.execute("select pg_advisory_unlock(%s)", (SYNC_LOCK_KEY,))
+            self.conn.execute("set statement_timeout = 0")
 
     # -- run log --------------------------------------------------------
     def start_run(self, command: str, gmail_query: str | None) -> int:

@@ -20,7 +20,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dbt = ["dbt-core>=1.10,<2", "dbt-postgres>=1.9,<2"]
-dev = ["pytest>=8.3", "ruff>=0.8"]
+# The push receiver (docs/REALTIME.md). requests is what google-auth uses to
+# fetch Google's public keys when it checks Pub/Sub's signed token.
+realtime = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1", "requests>=2.32,<3"]
+dashboard = ["streamlit>=1.50,<2"]
+dev = ["pytest>=8.3", "ruff>=0.8", "httpx>=0.27,<1"]
 
 [project.scripts]
 finops = "finops.cli:main"

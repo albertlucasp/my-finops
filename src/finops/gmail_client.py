@@ -1,7 +1,9 @@
 """Thin wrapper around the Gmail API.
 
-Only two operations are needed: list message ids for a search query, and
-fetch one message. Everything Gmail-specific (pagination, base64url
+The batch path needs two operations: list message ids for a search query,
+and fetch one message. The near-real-time path adds three: list messages
+added since a historyId, read just a message's sender, and (re)start the
+push watch. Everything Gmail-specific (pagination, base64url
 decoding, MIME walking) stays in this file, so the rest of the code works
 with plain EmailMessage objects and can be tested with a fake client.
 """
@@ -29,6 +31,34 @@ class MailSource(Protocol):
     def list_message_ids(self, query: str) -> Iterator[str]: ...
 
     def get_message(self, message_id: str) -> EmailMessage: ...
+
+
+class HistoryExpiredError(RuntimeError):
+    """Gmail no longer has history that old (it keeps roughly a week).
+
+    The push path then falls back to the search-based batch ingest, which
+    works from a time watermark and doesn't need history at all."""
+
+
+class MessageGoneError(RuntimeError):
+    """The message was deleted between the notification and our fetch."""
+
+
+class PushMailSource(MailSource, Protocol):
+    """What the near-real-time path needs, on top of MailSource."""
+
+    def added_message_ids(self, start_history_id: int) -> tuple[list[str], int]: ...
+
+    def get_sender(self, message_id: str) -> str: ...
+
+    def list_labels(self) -> list[tuple[str, str]]:
+        """(id, name) of every label. The watch takes label IDs, not names."""
+        resp = (
+            self._service.users().labels().list(userId="me").execute(num_retries=self._num_retries)
+        )
+        return sorted((lb["id"], lb["name"]) for lb in resp.get("labels", []))
+
+    def watch(self, topic: str, label_ids: list[str]) -> tuple[int, datetime]: ...
 
 
 class GmailClient:
@@ -72,6 +102,105 @@ class GmailClient:
             .execute(num_retries=self._num_retries)
         )
         return message_from_api(msg)
+
+    # -- near-real-time path --------------------------------------------
+    def added_message_ids(self, start_history_id: int) -> tuple[list[str], int]:
+        """Ids of messages ADDED to the mailbox since `start_history_id`, oldest
+        first, plus the mailbox's newest historyId.
+
+        Only messageAdded is asked for: label changes (reading a mail, archiving
+        it) also create history, but they never mean a new transaction.
+        """
+        from googleapiclient.errors import HttpError
+
+        ids: list[str] = []
+        latest = start_history_id
+        page_token: str | None = None
+        while True:
+            try:
+                resp = (
+                    self._service.users()
+                    .history()
+                    .list(
+                        userId="me",
+                        startHistoryId=start_history_id,
+                        historyTypes=["messageAdded"],
+                        maxResults=500,
+                        pageToken=page_token,
+                    )  # fmt: skip
+                    .execute(num_retries=self._num_retries)
+                )
+            except HttpError as exc:
+                if exc.resp.status == 404:
+                    raise HistoryExpiredError(str(start_history_id)) from exc
+                raise
+            ids.extend(added_ids_from_history(resp))
+            latest = max(latest, int(resp.get("historyId", latest)))
+            page_token = resp.get("nextPageToken")
+            if not page_token:
+                return list(dict.fromkeys(ids)), latest
+
+    def get_sender(self, message_id: str) -> str:
+        """Just the From address, without downloading the body.
+
+        The push watch may cover the whole mailbox, so most messages it reports
+        aren't from a bank. Asking for metadata only keeps those bodies out of
+        this program entirely: least data, not just least privilege.
+        """
+        from googleapiclient.errors import HttpError
+
+        try:
+            msg = (
+                self._service.users()
+                .messages()
+                .get(userId="me", id=message_id, format="metadata", metadataHeaders=["From"])
+                .execute(num_retries=self._num_retries)
+            )
+        except HttpError as exc:
+            if exc.resp.status == 404:
+                raise MessageGoneError(message_id) from exc
+            raise
+        headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
+        return parseaddr(headers.get("from", ""))[1].lower()
+
+    def list_labels(self) -> list[tuple[str, str]]:
+        """(id, name) of every label. The watch takes label IDs, not names."""
+        resp = (
+            self._service.users().labels().list(userId="me").execute(num_retries=self._num_retries)
+        )
+        return sorted((lb["id"], lb["name"]) for lb in resp.get("labels", []))
+
+    def watch(self, topic: str, label_ids: list[str]) -> tuple[int, datetime]:
+        """Start (or renew) Gmail push notifications to a Pub/Sub topic.
+
+        With no label ids, every new message triggers a notification and the
+        service filters by sender. With label ids, only messages that get one
+        of those labels do. Gmail stops a watch after 7 days, so this is
+        called daily.
+        """
+        body: dict[str, Any] = {"topicName": topic}
+        if label_ids:
+            body |= {"labelIds": label_ids, "labelFilterBehavior": "INCLUDE"}
+        resp = (
+            self._service.users()
+            .watch(userId="me", body=body)
+            .execute(num_retries=self._num_retries)
+        )
+        expiration = datetime.fromtimestamp(int(resp["expiration"]) / 1000, tz=UTC)
+        return int(resp["historyId"]), expiration
+
+
+def added_ids_from_history(resp: dict[str, Any]) -> list[str]:
+    """Pull message ids out of one page of a history.list response."""
+    out: list[str] = []
+    for record in resp.get("history", []):
+        for added in record.get("messagesAdded", []):
+            msg = added.get("message", {})
+            # Drafts and sent mail are "added" too; a bank never writes those.
+            if "DRAFT" in msg.get("labelIds", []) or "SENT" in msg.get("labelIds", []):
+                continue
+            out.append(msg["id"])
+    return out
 
 
 def message_from_api(msg: dict[str, Any]) -> EmailMessage:

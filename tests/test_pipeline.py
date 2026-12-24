@@ -22,6 +22,13 @@ def test_build_query_uses_epoch_seconds():
     assert q == "from:(a@x.com OR b@y.com) after:1767225600"
 
 
+def test_build_query_finds_archived_and_labelled_mail():
+    # Bank emails may be filtered out of the inbox into a label. The query must
+    # search all mail (sender + date only), or archived transactions go missing.
+    q = build_query(("a@x.com",), datetime(2026, 1, 1, tzinfo=UTC))
+    assert "in:" not in q and "label:" not in q
+
+
 def test_first_run_backfills_and_sets_watermark():
     msgs = dated(E.ALL)
     mail, repo = FakeMail(msgs), FakeRepo()

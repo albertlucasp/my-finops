@@ -1,5 +1,10 @@
-# The production pipeline: once a day, read new bank emails into Supabase,
-# then rebuild the dbt models and run every data test.
+# The daily safety net. Push notifications (docs/REALTIME.md) load emails
+# within a minute; this job, once a day:
+#   1. renews the Gmail watch (Gmail stops it after 7 days),
+#   2. re-runs the search-based ingest to catch anything push missed
+#      (Gmail can drop notifications, the service can be down),
+#   3. rebuilds the dbt models and runs every data test.
+# Without push set up, steps 2-3 alone are the whole pipeline, as before.
 name: Daily pipeline
 
 on:
@@ -33,6 +38,10 @@ jobs:
       GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
       GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
       FINOPS_OWNER_NAME: ${{ secrets.FINOPS_OWNER_NAME }}
+      # Optional: set these two repository VARIABLES (not secrets, they aren't
+      # sensitive) once push is set up. Empty topic = the watch step is skipped.
+      GMAIL_PUSH_TOPIC: ${{ vars.GMAIL_PUSH_TOPIC }}
+      GMAIL_WATCH_LABEL_IDS: ${{ vars.GMAIL_WATCH_LABEL_IDS }}
 
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +57,10 @@ jobs:
 
       - name: Apply database migrations
         run: finops migrate
+
+      - name: Renew the Gmail push watch
+        if: env.GMAIL_PUSH_TOPIC != ''
+        run: finops watch
 
       # Exit code 2 means "loaded fine, but some emails failed to parse".
       # We still want dbt to run on everything that did load, so we record
