@@ -28,7 +28,12 @@ models:
       +materialized: view
     marts:
       +schema: marts
-      +materialized: table
+      # Views, not tables: a transaction that arrives by push shows up in every
+      # report the moment it's stored, with no dbt run in between. At personal
+      # scale (thousands of rows) a view is computed in milliseconds. If it
+      # ever gets slow, switch fct_transactions to `incremental` and run dbt
+      # after each sync; that's the trade-off point.
+      +materialized: view
 
 seeds:
   finops:
