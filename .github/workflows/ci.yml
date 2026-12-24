@@ -46,7 +46,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install
-        run: pip install -e ".[dev,dbt]"
+        run: pip install -e ".[dev,dbt,realtime]"
 
       - name: Lint
         run: |
