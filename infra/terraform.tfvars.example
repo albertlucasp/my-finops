@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. None of these is a
+# secret; the three secrets go into Secret Manager with gcloud.
+project_id       = "your-finops-project-id"
+region           = "asia-southeast1"
+image            = "asia-southeast1-docker.pkg.dev/your-finops-project-id/finops/finops-push:v1"
+gmail_address    = "you@gmail.com"
+supabase_db_host = "aws-0-ap-southeast-1.pooler.supabase.com"
+supabase_db_user = "postgres.your-project-ref"
+gmail_client_id  = "1234567890-abc.apps.googleusercontent.com"
+# billing_account_id = "XXXXXX-XXXXXX-XXXXXX"   # optional, enables the budget alert

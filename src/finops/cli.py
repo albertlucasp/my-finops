@@ -6,6 +6,7 @@
   finops load-manual FILE.csv    upsert manual entries (e-wallet, cash, ...)
   finops watch                   start/renew Gmail push notifications (daily)
   finops labels                  list Gmail label ids (to pick GMAIL_WATCH_LABEL_IDS)
+  finops health                  exit 1 if anything needs attention (daily job's alarm)
 
 Exit codes: 0 ok, 1 error, 2 ingest finished but some emails failed to
 parse (so the scheduled job shows red and you notice).
@@ -14,12 +15,13 @@ parse (so the scheduled job shows red and you notice).
 from __future__ import annotations
 
 import argparse
-import logging
+import os
 import sys
 from pathlib import Path
 
 from finops.config import ConfigError, DbSettings, GmailSettings, PipelineSettings, PushSettings
 from finops.db import PostgresRepository, connect, load_manual_csv, migrate
+from finops.logs import setup_logging
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,15 +47,12 @@ def main(argv: list[str] | None = None) -> int:
     manual.add_argument("path", type=Path)
     sub.add_parser("watch", help="start or renew the Gmail push watch")
     sub.add_parser("labels", help="list Gmail label ids and names")
+    sub.add_parser("health", help="check runs, parse failures and the push watch")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-    # The Google client logs every HTTP call at INFO; keep the output readable.
-    logging.getLogger("googleapiclient").setLevel(logging.WARNING)
+    # The Google client's chatty HTTP logs are turned down inside setup_logging.
+    setup_logging("DEBUG" if args.verbose else None)
 
     try:
         return _run(args)
@@ -101,6 +100,20 @@ def _run(args: argparse.Namespace) -> int:
             scope = f"labels {labels}" if labels else "all mail (filtered by sender)"
             print(f"Gmail watch on {scope} active until {expires.isoformat()}")
             return 0
+
+        if args.command == "health":
+            from finops.health import run_checks
+
+            push = (
+                PushSettings.from_env(receiver=False)
+                if os.environ.get("GMAIL_PUSH_TOPIC")
+                else None
+            )
+            all_mail = push is not None and not push.watch_label_ids
+            checks = run_checks(conn, push_configured=push is not None, watch_all_mail=all_mail)
+            for c in checks:
+                print(f"{'OK  ' if c.ok else 'FAIL'} {c.name}: {c.detail}")
+            return 0 if all(c.ok for c in checks) else 1
 
         if args.command == "reparse":
             from finops.pipeline import run_reparse

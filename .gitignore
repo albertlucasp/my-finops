@@ -23,3 +23,10 @@ dbt/.user.yml
 
 # Python build output
 build/
+
+# Terraform
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/terraform.tfvars
+infra/.terraform.lock.hcl.bak

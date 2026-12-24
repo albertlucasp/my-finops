@@ -88,7 +88,14 @@ moment it's stored, without running dbt. At personal scale a view is
 computed in milliseconds. If it ever gets slow, the next step is an
 `incremental` `fct_transactions` rebuilt after each sync.
 
-**9. Costs are capped.** `--max-instances 1` means a flood of requests can
+**9. Failures stay visible.** Logs are JSON lines Cloud Logging can filter
+(`severity`, `history_id`, `delivery_attempt`) and never contain email
+bodies, amounts or names. A notification that fails 10 times moves to a
+dead-letter topic. The daily job's `finops health` turns red if a sync
+failed, push went quiet, or the watch is about to expire
+(docs/adr/0006-alerting-through-the-daily-job.md).
+
+**10. Costs are capped.** `--max-instances 1` means a flood of requests can
 never start more than one container, and `--min-instances 0` means nothing
 runs (or bills) between emails. The price is a cold start of a few seconds
 on the first email after a quiet spell, which is still "near real time".
@@ -113,118 +120,92 @@ still runs as the safety net. To find a label's id, run `finops labels`.
 
 ## Setup (about 45 minutes, once)
 
-You'll need the [gcloud CLI](https://cloud.google.com/sdk/docs/install),
-signed in with `gcloud auth login`, and your `.env` from SETUP.md.
+Every Google Cloud resource is described in Terraform under `infra/`
+(why: docs/adr/0005-terraform.md). You need the
+[gcloud CLI](https://cloud.google.com/sdk/docs/install) and
+[Terraform](https://developer.hashicorp.com/terraform/install), and your
+`.env` from SETUP.md.
 
-### Step 1. Billing, and a budget alert first
+### Step 1. Billing, first
 
 Pub/Sub and Cloud Run have free tiers that comfortably cover one person's
 mail, but **Google requires a billing account linked to the project to use
-them**. Before anything else:
+them**. In the Google Cloud console, **Billing**, link a billing account to
+the `finops` project. Note its id (`XXXXXX-XXXXXX-XXXXXX`): Terraform uses it
+to create a budget alert that emails you if anything ever costs money.
 
-1. Google Cloud console, **Billing**: link a billing account to the `finops`
-   project.
-2. **Billing, Budgets & alerts, Create budget**: scope it to the `finops`
-   project, amount **USD 1**, alerts at 50%, 90% and 100%. You get an email
-   if anything ever starts costing money.
-
-### Step 2. Turn on the APIs
+### Step 2. Sign in and fill in the variables
 
 ```bash
+gcloud auth login
+gcloud auth application-default login     # the credentials Terraform uses
 export PROJECT_ID=your-finops-project-id
-export REGION=asia-southeast1        # Singapore, next to your Supabase database
 gcloud config set project $PROJECT_ID
-gcloud services enable pubsub.googleapis.com run.googleapis.com \
-  cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com
+cd infra
+cp terraform.tfvars.example terraform.tfvars    # git-ignored; fill it in
+terraform init
 ```
 
-### Step 3. The Pub/Sub topic Gmail publishes to
+### Step 3. Create the registry and the empty secrets
+
+The service can't start until its image and secret values exist, so these
+go first:
 
 ```bash
-gcloud pubsub topics create gmail-finops
-# Gmail publishes as this Google-owned account; it needs permission on YOUR topic.
-gcloud pubsub topics add-iam-policy-binding gmail-finops \
-  --member=serviceAccount:gmail-api-push@system.gserviceaccount.com \
-  --role=roles/pubsub.publisher
+terraform apply -target=google_project_service.apis \
+  -target=google_artifact_registry_repository.images -target=google_secret_manager_secret.s
 ```
 
-### Step 4. Two service accounts, each with one job
-
-```bash
-# What the Cloud Run service runs as. It only needs to read its secrets.
-gcloud iam service-accounts create finops-run
-# What Pub/Sub signs its push requests as. It only needs to invoke the service.
-gcloud iam service-accounts create finops-push-invoker
-```
-
-### Step 5. Put the secrets in Secret Manager
-
-Type each value when prompted (`read -s` keeps it out of your shell history
-and off the screen):
+Add the three secret values. `read -s` keeps them out of your shell history
+and off the screen:
 
 ```bash
 for name in finops-db-password finops-gmail-client-secret finops-gmail-refresh-token; do
   read -rsp "$name: " value; echo
-  printf %s "$value" | gcloud secrets create $name --data-file=-
-  gcloud secrets add-iam-policy-binding $name \
-    --member=serviceAccount:finops-run@$PROJECT_ID.iam.gserviceaccount.com \
-    --role=roles/secretmanager.secretAccessor
+  printf %s "$value" | gcloud secrets versions add $name --data-file=-
 done
 ```
 
-### Step 6. Deploy the service
+### Step 4. Build the image
 
-From the repository folder:
-
-```bash
-gcloud run deploy finops-push --source . --region $REGION \
-  --no-allow-unauthenticated \
-  --service-account finops-run@$PROJECT_ID.iam.gserviceaccount.com \
-  --min-instances 0 --max-instances 1 --memory 512Mi --timeout 120 \
-  --set-env-vars "SUPABASE_DB_HOST=<session pooler host>,SUPABASE_DB_USER=postgres.<project-ref>,SUPABASE_DB_SSLMODE=require" \
-  --set-env-vars "GMAIL_CLIENT_ID=<client id>,GMAIL_ADDRESS=<your gmail address>" \
-  --set-env-vars "PUSH_SERVICE_ACCOUNT=finops-push-invoker@$PROJECT_ID.iam.gserviceaccount.com" \
-  --set-secrets "SUPABASE_DB_PASSWORD=finops-db-password:latest,GMAIL_CLIENT_SECRET=finops-gmail-client-secret:latest,GMAIL_REFRESH_TOKEN=finops-gmail-refresh-token:latest"
-```
-
-The service starts, but it would reject every notification with
-"PUSH_AUDIENCE ... required": the service URL didn't exist until now. Set
-it, and allow the invoker account to call the service:
+From the repository root, Cloud Build builds the Dockerfile in Google's
+cloud (no Docker needed on your laptop):
 
 ```bash
-export URL=$(gcloud run services describe finops-push --region $REGION --format 'value(status.url)')
-gcloud run services update finops-push --region $REGION --update-env-vars PUSH_AUDIENCE=$URL
-gcloud run services add-iam-policy-binding finops-push --region $REGION \
-  --member=serviceAccount:finops-push-invoker@$PROJECT_ID.iam.gserviceaccount.com \
-  --role=roles/run.invoker
+export TAG=$(git rev-parse --short HEAD)
+gcloud builds submit --tag asia-southeast1-docker.pkg.dev/$PROJECT_ID/finops/finops-push:$TAG
 ```
 
-### Step 7. The push subscription
+Put that full image name in `image` in `terraform.tfvars`.
+
+### Step 5. Create everything else
 
 ```bash
-gcloud pubsub subscriptions create gmail-finops-push --topic gmail-finops \
-  --push-endpoint=$URL/pubsub/push \
-  --push-auth-service-account=finops-push-invoker@$PROJECT_ID.iam.gserviceaccount.com \
-  --push-auth-token-audience=$URL \
-  --ack-deadline=120 --min-retry-delay=10s --max-retry-delay=600s
+cd infra
+terraform plan      # read it: ~20 resources to add, nothing to change or destroy
+terraform apply
 ```
 
-### Step 8. Create the new table and start the watch
+This creates the topic (with Gmail's permission to publish), the receiver,
+its two service accounts, the push subscription with retries and a
+dead-letter topic, and the budget alert.
+
+### Step 6. Create the new table and start the watch
 
 On your laptop, with `.env` filled in:
 
 ```bash
 finops migrate                         # adds ops.gmail_sync_state
-echo "GMAIL_PUSH_TOPIC=projects/$PROJECT_ID/topics/gmail-finops" >> .env
+echo "GMAIL_PUSH_TOPIC=$(cd infra && terraform output -raw gmail_push_topic)" >> .env
 # Option B only: echo "GMAIL_WATCH_LABEL_IDS=Label_12" >> .env
 finops watch
 ```
 
 Then in GitHub, **Settings, Secrets and variables, Actions, Variables**, add
 `GMAIL_PUSH_TOPIC` with the same value (and `GMAIL_WATCH_LABEL_IDS` for
-option B), so the daily job renews the watch.
+option B), so the daily job renews the watch and checks push health.
 
-### Step 9. Check it works
+### Step 7. Check it works
 
 1. Send yourself any email. With option A, within a few seconds:
    ```sql
@@ -234,7 +215,10 @@ option B), so the daily job renews the watch.
    shows a `push` run. It was ignored (not a bank), which proves the path.
 2. Make a small QRIS payment. A `push` run with `parsed = 1` appears and the
    transaction is in `marts.fct_transactions`.
-3. Logs: `gcloud run services logs read finops-push --region $REGION`.
+3. `finops health` prints all `OK`.
+
+Day-to-day operations (deploys, secret rotation, alerts) are in
+[RUNBOOK.md](RUNBOOK.md).
 
 ---
 
@@ -242,16 +226,15 @@ option B), so the daily job renews the watch.
 
 | What you see | Likely cause | Fix |
 |---|---|---|
-| `finops watch` says the topic doesn't exist or permission denied | Step 3 binding missing, or the topic path has a typo | Re-run the `add-iam-policy-binding` in Step 3; the topic must be `projects/<id>/topics/gmail-finops` |
-| Pub/Sub shows deliveries failing with 401/403 | Invoker binding (Step 6) or audience mismatch | Check `PUSH_AUDIENCE` equals the service URL exactly, and the subscription's audience is the same URL |
+| `finops watch` says the topic doesn't exist or permission denied | Wrong `GMAIL_PUSH_TOPIC`, or Gmail's publish permission missing | Use `terraform output gmail_push_topic`; `terraform apply` restores the permission |
+| Pub/Sub shows deliveries failing with 401/403 | Invoker binding or audience changed by hand | `terraform plan` shows the drift; `terraform apply` puts it back |
 | No `push` runs at all | Watch expired or never started | `finops watch` again; check the daily job's "Renew the Gmail push watch" step ran |
 | Option B: bank emails arrive but no push run | The Gmail filter didn't put the label on them | Fix the filter, or switch to option A |
 | A `push` run with `fallback_search` | History expired (push was down over a week) | Nothing to do; the search caught up |
-| Pub/Sub deliveries fail with 401 on an old project | The Pub/Sub service agent can't mint tokens | Grant `roles/iam.serviceAccountTokenCreator` on `finops-push-invoker` to `service-<project-number>@gcp-sa-pubsub.iam.gserviceaccount.com` |
 
 ## Turning it off
 
-`gcloud pubsub subscriptions delete gmail-finops-push` stops deliveries; the
-watch expires by itself within 7 days once the daily job no longer renews it
-(remove the `GMAIL_PUSH_TOPIC` variable). The daily batch keeps working on
-its own.
+Remove the `GMAIL_PUSH_TOPIC` GitHub variable (the watch then expires within
+7 days), then `terraform destroy` in `infra/`. Cloud Run's deletion
+protection stops the destroy until you set `deletion_protection = false` on
+the service and apply once. The daily batch keeps working on its own.

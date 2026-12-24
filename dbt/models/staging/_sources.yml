@@ -19,6 +19,9 @@ sources:
             # The job runs daily. Three quiet days usually means it broke
             # (expired token, changed email layout), not that you stopped spending.
             warn_after: {count: 3, period: day}
+            # A whole week with no bank transaction is an alarm, not a quiet week:
+            # this fails the daily job, and GitHub emails you.
+            error_after: {count: 7, period: day}
         columns:
           - name: message_id
             data_tests: [unique, not_null]

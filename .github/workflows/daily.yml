@@ -3,7 +3,9 @@
 #   1. renews the Gmail watch (Gmail stops it after 7 days),
 #   2. re-runs the search-based ingest to catch anything push missed
 #      (Gmail can drop notifications, the service can be down),
-#   3. rebuilds the dbt models and runs every data test.
+#   3. rebuilds the dbt models and runs every data test,
+#   4. runs `finops health`, which turns the job red (and GitHub emails you)
+#      if a sync failed, push went quiet, or the watch is about to expire.
 # Without push set up, steps 2-3 alone are the whole pipeline, as before.
 name: Daily pipeline
 
@@ -87,3 +89,8 @@ jobs:
         run: |
           echo "::error::Some bank emails failed to parse. They are stored in raw.gmail_messages with parse_status = 'failed'. Fix the parser, then run 'finops reparse'."
           exit 1
+
+      # The alarm. Runs even if a step above failed, so you see every problem.
+      - name: Health checks
+        if: always()
+        run: finops health

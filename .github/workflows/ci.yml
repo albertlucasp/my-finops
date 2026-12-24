@@ -70,3 +70,22 @@ jobs:
         env:
           FINOPS_DASHBOARD_TEST: "1"
         run: pytest -v tests/test_dashboard.py
+
+  # Checks the infrastructure code without touching Google Cloud: formatting,
+  # and that every resource and reference is valid for the provider version.
+  # A real `terraform plan` needs credentials for your project, so it runs on
+  # your laptop before each apply (docs/RUNBOOK.md), not here.
+  infra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
