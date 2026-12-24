@@ -13,3 +13,4 @@ new one (next number) when you reverse or replace a decision.
 | [0005](0005-terraform.md) | Terraform for the cloud pieces, state on your laptop |
 | [0006](0006-alerting-through-the-daily-job.md) | Alerting through the daily job's failure email |
 | [0007](0007-streamlit-dashboard.md) | A local, read-only Streamlit dashboard |
+| [0008](0008-backups-and-the-healing-loop.md) | Nightly tested backups, an hourly healing loop, a silence alarm |

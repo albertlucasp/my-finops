@@ -20,7 +20,8 @@ locals {
 resource "google_project_service" "apis" {
   for_each = toset(concat(
     ["run.googleapis.com", "pubsub.googleapis.com", "secretmanager.googleapis.com",
-    "artifactregistry.googleapis.com", "cloudbuild.googleapis.com", "iam.googleapis.com"],
+      "artifactregistry.googleapis.com", "cloudbuild.googleapis.com", "iam.googleapis.com",
+    "iamcredentials.googleapis.com", "sts.googleapis.com", "storage.googleapis.com"],
     var.billing_account_id == "" ? [] : ["billingbudgets.googleapis.com"],
   ))
   service            = each.value

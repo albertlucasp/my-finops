@@ -1,0 +1,74 @@
+# The healing loop, every hour: search Gmail by sender and date and load
+# anything that isn't stored yet. With push working this finds nothing; when
+# Gmail drops a notification or the receiver is down, this is what fills
+# the gap within the hour instead of the next morning.
+#
+# It also queries Supabase every hour, which keeps a free project from being
+# paused for inactivity (Supabase pauses after 7 quiet days).
+#
+# Scheduled workflows run from the repository's DEFAULT branch only.
+name: Hourly reconciliation
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # minute 17: GitHub's busiest moment is the top of the hour
+  workflow_dispatch: {}
+
+# Shares a queue with the daily job so the two never run at once.
+concurrency:
+  group: finops-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_DB_HOST: ${{ secrets.SUPABASE_DB_HOST }}
+      SUPABASE_DB_PORT: "5432"
+      SUPABASE_DB_NAME: postgres
+      SUPABASE_DB_USER: ${{ secrets.SUPABASE_DB_USER }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_DB_SSLMODE: require
+      GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+      GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+      GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+      GMAIL_PUSH_TOPIC: ${{ vars.GMAIL_PUSH_TOPIC }}
+      # Optional: a Healthchecks.io ping URL. If the pings stop (this job broke,
+      # or GitHub stopped scheduling it), Healthchecks emails you.
+      HEALTHCHECKS_URL: ${{ secrets.HEALTHCHECKS_RECONCILE_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: pip install -e .
+
+      - name: Reconcile by sender and date
+        run: |
+          set +e
+          out=$(finops ingest 2>&1); code=$?
+          echo "$out"
+          new=$(echo "$out" | sed -n "s/.*'new': \([0-9]*\).*/\1/p" | tail -1)
+          # With push on, anything found here is an email push missed: worth knowing.
+          if [ -n "$GMAIL_PUSH_TOPIC" ] && [ "${new:-0}" -gt 0 ]; then
+            echo "::warning::Reconciliation loaded ${new} email(s) that push missed"
+          fi
+          # Exit 2 = loaded, but some emails failed to parse. The daily job's
+          # health check reports that once a day; failing here would email you
+          # every hour about the same thing.
+          if [ "$code" -eq 2 ]; then echo "::warning::Some bank emails failed to parse"; exit 0; fi
+          exit $code
+
+      - name: Ping the silence alarm
+        if: success() && env.HEALTHCHECKS_URL != ''
+        run: curl -fsS -m 10 --retry 3 "$HEALTHCHECKS_URL" > /dev/null

@@ -93,6 +93,11 @@ def synthetic_manual_rows(today: date, months: int = 6, seed: int = 42) -> list[
                 amount = rng.randrange(low, high + 1, 500)
                 # `i` in the note keeps two identical purchases on one day distinct
                 add(d, account, "debit", amount, who, cat, f"demo #{i}")
+        # Moving savings to a digital bank, logged by hand on both sides with no
+        # category: the dashboard flags it as a possible transfer between your
+        # own accounts (mart_possible_own_transfers), as it would in real life.
+        add(start.replace(day=26), "bca", "debit", 500_000, "Move to Jago", "", "demo savings")
+        add(start.replace(day=26), "jago", "credit", 500_000, "From BCA", "", "demo savings")
         if rng.random() < 0.6:  # tutoring, some months
             d = start + timedelta(days=rng.randrange(days_in_month))
             add(

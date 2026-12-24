@@ -45,3 +45,15 @@ variable "budget_amount" {
   type        = number
   default     = 15000
 }
+
+variable "github_repository" {
+  description = "owner/name of the repository whose backup workflow may write backups."
+  type        = string
+  default     = "albertlucasp/my-finops"
+}
+
+variable "backup_location" {
+  description = "Where backups are stored. US-CENTRAL1 is inside Cloud Storage's free tier (5 GB); a Singapore bucket would cost a fraction of a cent a month for this size."
+  type        = string
+  default     = "US-CENTRAL1"
+}
