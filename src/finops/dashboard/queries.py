@@ -116,3 +116,13 @@ def pipeline_health(conn: psycopg.Connection) -> Row:
            ) r on true""",
     )
     return rows[0]
+
+
+def possible_own_transfers(conn: psycopg.Connection) -> list[Row]:
+    """Same-amount pairs between your accounts that may be double-counted."""
+    return _all(
+        conn,
+        """select out_date, from_account, to_account, amount, out_category, in_category
+           from marts.mart_possible_own_transfers
+           order by out_date desc""",
+    )

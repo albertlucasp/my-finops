@@ -36,3 +36,13 @@ models:
               arguments:
                 to: ref('categories')
                 field: category
+
+  - name: mart_possible_own_transfers
+    description: >
+      Debit/credit pairs of the same amount between two different accounts within a
+      day, where at least one side counts as spending or income. Flags only; never
+      reclassifies. Shown on the dashboard and warned about by dbt build.
+    data_tests:
+      - dbt_utils_free_unique_combination:
+          arguments:
+            columns: ["out_transaction_id", "in_transaction_id"]

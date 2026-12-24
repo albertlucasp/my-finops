@@ -40,6 +40,7 @@ def test_queries_return_rows(conn):
     assert q.transactions(conn, latest)
     q.category_trend(conn)
     q.uncategorized(conn)
+    q.possible_own_transfers(conn)
     assert q.pipeline_health(conn)["latest_txn_date"] is not None
 
 

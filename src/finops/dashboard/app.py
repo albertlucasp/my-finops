@@ -95,6 +95,13 @@ with todo:
     else:
         st.caption("Add a rule in dbt/seeds/category_rules.csv or a manual category.")
         st.dataframe(unc, hide_index=True, width="stretch")
+    pairs = load("possible_own_transfers")
+    if not pairs.empty:
+        st.subheader("Possible transfers between your accounts")
+        st.caption("Same amount out of one account and into another within a day, counted "
+                   "as spending and income. If it was your own money moving, set the "
+                   "category to 'Own account transfer'.")  # fmt: skip
+        st.dataframe(pairs, hide_index=True, width="stretch")
 with health_col:
     st.subheader("Pipeline health")
     h = load("pipeline_health").iloc[0]

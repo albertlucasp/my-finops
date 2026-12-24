@@ -18,7 +18,7 @@ on:
 
 # Never let two runs overlap: both would read the same watermark.
 concurrency:
-  group: daily-pipeline
+  group: finops-sync
   cancel-in-progress: false
 
 permissions:

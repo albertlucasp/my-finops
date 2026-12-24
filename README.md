@@ -102,6 +102,8 @@ data teams work.
 | Test | `tests/`, `dbt/` | Parser unit tests, Postgres integration test, dbt data tests |
 | Serve | `src/finops/dashboard/` | Read-only Streamlit dashboard on the marts |
 | Schedule | `.github/workflows/daily.yml` | Renews the push watch, runs the safety-net ingest + dbt every morning |
+| Heal | `.github/workflows/reconcile.yml` | Hourly search-based ingest: catches anything push missed, keeps Supabase awake |
+| Back up | `.github/workflows/backup.yml` | Nightly dump of `raw` + `ops`, restore-tested, to a private bucket (30 days) |
 | CI | `.github/workflows/ci.yml` | Lint, tests, demo data, a full dbt build, a dashboard render and a Terraform validate on every push |
 | Infrastructure | `infra/` | Terraform for every Google Cloud resource |
 | Alert | `finops health` | Last step of the daily job: red job + GitHub email when something needs you |
@@ -154,7 +156,7 @@ docs/adr/            one short page per architecture decision
 |---|---|---|---|
 | staging | `staging` | view | Rename, cast, filter failed transactions. No business rules |
 | intermediate | `intermediate` | view | Union bank + manual, split fees, assign categories |
-| marts | `marts` | view | What you query: `fct_transactions`, `mart_monthly_cashflow`, `mart_monthly_spend_by_category` |
+| marts | `marts` | view | What you query: `fct_transactions`, `mart_monthly_cashflow`, `mart_monthly_spend_by_category`, `mart_possible_own_transfers` |
 | seeds | `reference` | table | `categories` and `category_rules`, edited as CSV in git |
 
 Example queries:
@@ -389,7 +391,16 @@ still runs. This "fast path plus reconciliation" shape is common in
 event-driven systems. The full reasoning (locking, two watermarks, token
 checks, cost caps) is in [docs/REALTIME.md](docs/REALTIME.md).
 
-### 18. A dashboard that can't write
+### 18. Transfers that slip past the name check
+
+Own-account transfers are found by your name (decision 9). When that misses
+(a manual entry for money arriving in an e-wallet, a different spelling),
+`mart_possible_own_transfers` lists same-amount pairs out of one account and
+into another within a day. It only flags them, on the dashboard and as a dbt
+warning, because "paid a friend and got paid back the same day" looks the
+same.
+
+### 19. A dashboard that can't write
 
 The dashboard opens its database session with
 `default_transaction_read_only = on`, so Postgres itself rejects any write,

@@ -81,6 +81,56 @@ Either you really made no BCA or Permata transaction in a week, or emails
 stopped arriving. Check that bank notifications are still reaching Gmail
 (and not being deleted by a filter), then `finops ingest -v`.
 
+## Warning: "Reconciliation loaded N email(s) that push missed"
+
+Not an outage: the hourly search did its job. If it happens every hour,
+push isn't working; go through **FAIL push quiet** above. Once in a while is
+normal (Gmail drops some notifications by design).
+
+## Supabase paused the project
+
+Free projects pause after 7 days without activity. The hourly reconciliation
+queries the database every hour, so this only happens if every scheduled job
+stopped (see the next section). Restore it from the Supabase dashboard; no
+data is lost.
+
+## Every scheduled job stopped
+
+GitHub disables scheduled workflows in a public repository after 60 days
+with no repository activity, and only runs schedules from the **default
+branch**. Actions tab, each workflow, **Enable workflow**. If you set up
+Healthchecks.io, its email is what tells you this happened, because a job
+that never runs can't fail.
+
+## Backup failed
+
+Open the **Nightly backup** run.
+- "restored copy has MORE rows" or "restored table is empty": the dump is
+  incomplete. Nothing was uploaded. Run it again with **Run workflow**; if it
+  repeats, check `PG_MAJOR` matches your Supabase Postgres version.
+- `pg_dump: error: aborting because of server version mismatch`: set the
+  repository variable `PG_MAJOR` to Supabase's major version (Database
+  settings show it).
+- Google auth errors: the three `GCP_*` repository variables must match
+  `terraform output`.
+
+## Restore from a backup
+
+Backups hold schemas `raw` and `ops` (everything dbt can't rebuild).
+
+```bash
+gcloud storage ls gs://<bucket>/                       # pick the newest
+gcloud storage cp gs://<bucket>/finops-<timestamp>.dump .
+# Into a NEW Supabase project (or the old one after dropping raw and ops):
+pg_restore -h <host> -U <user> -d postgres --no-owner finops-<timestamp>.dump
+cd dbt && dbt build                                    # rebuilds staging, intermediate, marts
+finops ingest -v                                       # fills the gap since the backup from Gmail
+```
+
+The last step is why a day-old backup loses nothing: Gmail still holds every
+bank email, so search reloads whatever arrived after the backup. Only manual
+entries made since the backup need re-entering.
+
 ---
 
 ## Routine changes

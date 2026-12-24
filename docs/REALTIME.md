@@ -32,6 +32,9 @@ sequenceDiagram
     Note over DB: marts are views, so the dashboard<br/>sees the row on its next refresh
 ```
 
+Every hour, GitHub Actions re-runs the search-based ingest (the healing
+loop), and every night it backs up the database (docs/adr/0008).
+
 And once a day, GitHub Actions:
 
 1. **renews the Gmail watch** (`finops watch`). Gmail stops a watch after 7 days.
@@ -109,12 +112,15 @@ on the first email after a quiet spell, which is still "near real time".
 | Option | Setting | Good | Watch out |
 |---|---|---|---|
 | **A. All mail** (recommended to start) | leave empty | Works no matter how your mail is labelled, archived or filtered. Nothing to keep in sync | One small Cloud Run request per incoming email (and when you read or archive mail), all far inside the free tier |
-| **B. Your bank label** | the label's id, e.g. `Label_12` | Notifications mean "bank email arrived", fewer requests | Only works if a Gmail **filter** puts the label on bank emails as they arrive. If the filter is missing or wrong, push sees nothing and only the daily run catches it |
+| **B. Your bank label** | the label's id, e.g. `Label_12` | Notifications mean "bank email arrived", so the service only wakes for bank mail | Only works if a Gmail **filter** puts the label on bank emails as they arrive. If the filter misses one, push sees nothing and the hourly search catches it up to an hour later |
 | C. Inbox | `INBOX` | | Breaks the moment bank emails skip the inbox. Not recommended |
 
 Either way the service filters by sender, archived mail is found (Gmail
-history includes mail that never touched the inbox), and the daily search
-still runs as the safety net. To find a label's id, run `finops labels`.
+history includes mail that never touched the inbox), and the hourly search
+still runs as the safety net, so neither choice can lose a transaction; they
+differ in how many requests wake the service and in what a missing filter
+costs (a delay of up to an hour with B). To find a label's id, run
+`finops labels`.
 
 ---
 
@@ -205,7 +211,21 @@ Then in GitHub, **Settings, Secrets and variables, Actions, Variables**, add
 `GMAIL_PUSH_TOPIC` with the same value (and `GMAIL_WATCH_LABEL_IDS` for
 option B), so the daily job renews the watch and checks push health.
 
-### Step 7. Check it works
+### Step 7. Backups and the silence alarm
+
+From `terraform output`, add three GitHub repository **variables**:
+`GCP_BACKUP_BUCKET`, `GCP_BACKUP_SERVICE_ACCOUNT` and
+`GCP_WORKLOAD_IDENTITY_PROVIDER`. Then **Actions, Nightly backup, Run
+workflow** once and check it's green.
+
+Optional but recommended: create two checks on
+[healthchecks.io](https://healthchecks.io) (free), "reconcile" with a period
+of 1 hour and a grace of 2 hours, and "backup" with a period of 1 day. Put
+their ping URLs in the GitHub **secrets** `HEALTHCHECKS_RECONCILE_URL` and
+`HEALTHCHECKS_BACKUP_URL`. If GitHub ever stops running the jobs, the pings
+stop and Healthchecks emails you.
+
+### Step 8. Check it works
 
 1. Send yourself any email. With option A, within a few seconds:
    ```sql

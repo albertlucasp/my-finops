@@ -73,9 +73,14 @@ permission once.
    - Personal means only you, the account that made it, can use this app.
      Google doesn't need to review it, and its tokens don't expire after
      7 days.
-   - If you see **Testing / In production** instead, the important thing is
-     to avoid **Testing**: in testing mode the refresh token stops working
-     after 7 days and the daily job would start failing a week from now.
+   - The choice is made once, when the app is set up. An app that already
+     exists as **External** can't be switched to Personal afterwards: if
+     yours is External, create a new OAuth app (in a new Google Cloud project
+     if the console won't offer Personal) and use its client from here on.
+   - If you only see **Testing / In production**, choose **In production**
+     (you'll get an "unverified app" warning that you can click through for
+     your own account). Avoid **Testing**: its refresh tokens stop working
+     after 7 days and the pipeline would start failing a week from now.
 3. Open **Data access → Add or remove scopes**, find
    `https://www.googleapis.com/auth/gmail.readonly` (it reads "View your
    email messages and settings"), tick it, and save. Read-only means the

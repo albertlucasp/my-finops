@@ -15,6 +15,11 @@ its tables all work as before.
 - Terraform for every cloud resource (`infra/`), with a dead-letter topic and
   a budget alert.
 - JSON logs in the cloud, a runbook and architecture decision records.
+- Hourly reconciliation (catches missed pushes, keeps Supabase active),
+  nightly restore-tested backups to a private bucket via keyless GitHub
+  auth, optional Healthchecks.io silence alarm.
+- `mart_possible_own_transfers`: flags same-amount pairs between your own
+  accounts that may be counted as both spending and income.
 
 **Changed**
 - dbt marts are views instead of tables, so pushed transactions appear

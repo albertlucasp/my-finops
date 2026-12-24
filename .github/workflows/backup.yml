@@ -1,0 +1,95 @@
+# Nightly off-site backup of the data only you have: raw emails, manual
+# entries and the pipeline's own state (schemas raw and ops). Everything else
+# is rebuilt from git by dbt. Supabase's free plan keeps no backups.
+#
+# Every backup is restored into a throwaway Postgres and its row counts are
+# compared with the source before it's uploaded: a backup nobody has ever
+# restored is a hope, not a backup.
+#
+# GitHub signs in to Google Cloud with a short-lived OIDC token (Workload
+# Identity Federation), so no Google key is stored in GitHub. The account it
+# becomes can only create objects in the backup bucket.
+name: Nightly backup
+
+on:
+  schedule:
+    - cron: "30 20 * * *"   # 03:30 in Jakarta
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  id-token: write   # lets the job ask GitHub for the OIDC token Google checks
+
+jobs:
+  backup:
+    # Skipped until the Terraform outputs are set as repository variables.
+    if: vars.GCP_BACKUP_BUCKET != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      restore_test:
+        image: postgres:${{ vars.PG_MAJOR || '17' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+
+    env:
+      # Supabase runs a recent Postgres major version; pg_dump must be at least
+      # that version, so it runs from the official image instead of the runner's.
+      PG_IMAGE: postgres:${{ vars.PG_MAJOR || '17' }}
+      PGHOST: ${{ secrets.SUPABASE_DB_HOST }}
+      PGUSER: ${{ secrets.SUPABASE_DB_USER }}
+      PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PGDATABASE: postgres
+      PGSSLMODE: require
+      HEALTHCHECKS_URL: ${{ secrets.HEALTHCHECKS_BACKUP_URL }}
+
+    steps:
+      - name: Dump raw and ops schemas
+        run: |
+          FILE="finops-$(date -u +%Y%m%dT%H%MZ).dump"
+          echo "FILE=$FILE" >> "$GITHUB_ENV"
+          docker run --rm --network host -v "$PWD:/out" \
+            -e PGHOST -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGSSLMODE "$PG_IMAGE" \
+            pg_dump --schema=raw --schema=ops --no-owner --no-privileges \
+                    --format=custom --file="/out/$FILE"
+          ls -l "$FILE"
+
+      - name: Restore into a throwaway Postgres and compare row counts
+        run: |
+          q() { docker run --rm --network host -e PGPASSWORD -e PGSSLMODE "$PG_IMAGE" \
+                  psql -h "$1" -p "$2" -U "$3" -d postgres -Atc "$4"; }
+          docker run --rm --network host -v "$PWD:/out" -e PGPASSWORD=postgres "$PG_IMAGE" \
+            pg_restore -h localhost -p 5433 -U postgres -d postgres --no-owner "/out/$FILE"
+          COUNTS="select (select count(*) from raw.gmail_messages)||','||
+                         (select count(*) from raw.bank_transactions)||','||
+                         (select count(*) from raw.manual_transactions)"
+          src=$(q "$PGHOST" 5432 "$PGUSER" "$COUNTS")
+          dst=$(PGPASSWORD=postgres PGSSLMODE=disable q localhost 5433 postgres "$COUNTS")
+          echo "row counts (emails,bank txns,manual): source=$src restored=$dst"
+          # Rows can arrive between the dump and this count, so the restored copy
+          # may be slightly behind, never ahead, and never empty when the source isn't.
+          python3 - "$src" "$dst" <<'PY'
+          import sys
+          s, d = ([int(x) for x in a.split(",")] for a in sys.argv[1:3])
+          assert all(di <= si for si, di in zip(s, d)), "restored copy has MORE rows than source"
+          assert all(di > 0 for si, di in zip(s, d) if si > 0), "restored table is empty"
+          PY
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_BACKUP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Upload (the bucket deletes copies after 30 days)
+        run: gcloud storage cp "$FILE" "gs://${{ vars.GCP_BACKUP_BUCKET }}/"
+
+      - name: Ping the silence alarm
+        if: success() && env.HEALTHCHECKS_URL != ''
+        run: curl -fsS -m 10 --retry 3 "$HEALTHCHECKS_URL" > /dev/null
