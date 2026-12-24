@@ -4,17 +4,30 @@ A personal spending and income tracker built the way a data team would build
 a production pipeline: incremental ingestion, a layered warehouse, data tests,
 CI, and a scheduler.
 
-Every day it reads the transaction notification emails that BCA and Permata
-send to Gmail, stores them in Postgres (Supabase), and uses dbt to turn them
-into clean monthly reports: income vs spending, and spending by category.
-E-wallets, cash and banks that don't send emails are added by hand.
+It reads the transaction notification emails that BCA and Permata send to
+Gmail, stores them in Postgres (Supabase), and uses dbt to turn them into
+clean monthly reports: income vs spending, and spending by category. A small
+dashboard shows them. E-wallets, cash and banks that don't send emails are
+added by hand.
+
+Two ways in:
+
+- **Near real time:** Gmail push notifications reach a small Cloud Run service
+  through Pub/Sub, and a new transaction is stored within seconds
+  ([docs/REALTIME.md](docs/REALTIME.md)).
+- **Daily batch:** a GitHub Actions job searches Gmail once a day. It works on
+  its own, and with push set up it's the safety net that catches anything a
+  notification missed.
 
 > **This repository is public.** It contains code only. Real transactions,
 > names, account numbers and secrets live in Supabase and in GitHub secrets,
 > never in git. Test emails are synthetic (the "owner" in them, ANDI PRATAMA,
 > is made up).
 
-Setup instructions: **[docs/SETUP.md](docs/SETUP.md)**.
+Setup: **[docs/SETUP.md](docs/SETUP.md)** (batch), then
+**[docs/REALTIME.md](docs/REALTIME.md)** (push). To try everything on your
+laptop first with no accounts or secrets, see
+[Try it with no secrets](#try-it-with-no-secrets).
 
 ---
 
@@ -27,8 +40,14 @@ flowchart LR
         M[Manual entries<br/>e-wallet, cash,<br/>digital bank]
     end
 
+    subgraph GCP["Google Cloud (near real time)"]
+        PS[Pub/Sub topic]
+        CR["Cloud Run<br/>finops-push"]
+    end
+
     subgraph GHA["GitHub Actions (daily 06:00 WIB)"]
-        I["finops ingest<br/>(Python)"]
+        W["finops watch<br/>renew push"]
+        I["finops ingest<br/>(safety net)"]
         D["dbt build<br/>+ source freshness"]
     end
 
@@ -44,9 +63,14 @@ flowchart LR
         end
         STG[staging views]
         INT[intermediate views<br/>union, fees, categories]
-        MART[marts tables<br/>fct_transactions<br/>monthly cashflow<br/>spend by category]
+        MART[marts views<br/>fct_transactions<br/>monthly cashflow<br/>spend by category]
     end
 
+    DASH[Streamlit dashboard<br/>on your laptop]
+
+    G -- "push: historyId" --> PS --> CR
+    CR -- "history since last id,<br/>upsert on message_id" --> RM & RB
+    W -. "users.watch" .-> G
     G -- "Gmail API, read-only<br/>since watermark - 2 days" --> I
     I -- "upsert on message_id" --> RM & RB
     I <--> WS
@@ -54,6 +78,7 @@ flowchart LR
     M -- "Table Editor or<br/>finops load-manual" --> RMan
     RB & RMan --> D
     D --> STG --> INT --> MART
+    MART --> DASH
 ```
 
 The Python job does **extract and load** (E and L). dbt does **transform**
@@ -64,25 +89,31 @@ data teams work.
 
 | Step | Tool | What it does |
 |---|---|---|
-| Extract | `src/finops/gmail_client.py` | Lists and downloads emails from the two bank senders, read-only |
+| Extract | `src/finops/gmail_client.py` | Lists and downloads emails from the two bank senders, read-only; reads Gmail history for push |
+| Receive push | `src/finops/realtime/app.py` | FastAPI endpoint Pub/Sub calls for each Gmail notification |
 | Parse | `src/finops/parsers/` | Turns one email into one structured transaction (or says why not) |
-| Load | `src/finops/db.py`, `pipeline.py` | Upserts into `raw.*`, moves the watermark, logs the run |
+| Load | `src/finops/db.py`, `pipeline.py` | Upserts into `raw.*`, moves the watermarks, logs the run (batch and push share this code) |
 | Transform | `dbt/models/` | staging, intermediate, marts |
 | Test | `tests/`, `dbt/` | Parser unit tests, Postgres integration test, dbt data tests |
-| Schedule | `.github/workflows/daily.yml` | Runs ingest + dbt every morning |
-| CI | `.github/workflows/ci.yml` | Lint, tests and a full dbt build on every push |
+| Serve | `src/finops/dashboard/` | Read-only Streamlit dashboard on the marts |
+| Schedule | `.github/workflows/daily.yml` | Renews the push watch, runs the safety-net ingest + dbt every morning |
+| CI | `.github/workflows/ci.yml` | Lint, tests, demo data, a full dbt build and a dashboard render on every push |
 
 ### Repository layout
 
 ```
 src/finops/          Python package (installed as the `finops` command)
   parsers/           one module per bank, plus shared helpers in base.py
+  realtime/          the Pub/Sub push receiver (FastAPI), deployed to Cloud Run
+  dashboard/         Streamlit page + the SQL it runs (queries.py)
 sql/migrations/      DDL for the raw and ops schemas, applied by `finops migrate`
 dbt/                 dbt project: models, seeds (categories, rules), tests, macros
 tests/               pytest: synthetic email fixtures, fakes, unit + integration tests
-scripts/             get_refresh_token.py, the one-time Gmail OAuth helper
+scripts/             get_refresh_token.py (one-time Gmail OAuth), load_demo_data.py
+Dockerfile           the push receiver's container
 data/                manual_transactions.example.csv (your real CSVs are git-ignored)
-docs/SETUP.md        step-by-step setup
+docs/SETUP.md        step-by-step setup (batch)
+docs/REALTIME.md     push setup, its design decisions, and the watch-scope choice
 ```
 
 ---
@@ -101,7 +132,9 @@ docs/SETUP.md        step-by-step setup
 **ops** (pipeline bookkeeping)
 
 - `ops.ingestion_state`: the watermark (newest email time successfully loaded).
-- `ops.ingestion_runs`: one row per run with counts and any error. This is
+- `ops.gmail_sync_state`: the push path's watermark (last Gmail `historyId`
+  processed) and when the Gmail watch expires.
+- `ops.ingestion_runs`: one row per run (`ingest`, `push`, `reparse`) with counts and any error. This is
   your audit log: "what did yesterday's run actually do?"
 - `ops.schema_migrations`: which SQL migration files have been applied.
 
@@ -111,7 +144,7 @@ docs/SETUP.md        step-by-step setup
 |---|---|---|---|
 | staging | `staging` | view | Rename, cast, filter failed transactions. No business rules |
 | intermediate | `intermediate` | view | Union bank + manual, split fees, assign categories |
-| marts | `marts` | table | What you query: `fct_transactions`, `mart_monthly_cashflow`, `mart_monthly_spend_by_category` |
+| marts | `marts` | view | What you query: `fct_transactions`, `mart_monthly_cashflow`, `mart_monthly_spend_by_category` |
 | seeds | `reference` | table | `categories` and `category_rules`, edited as CSV in git |
 
 Example queries:
@@ -233,8 +266,10 @@ you can find the layer that broke it:
 - **intermediate** answers "what does it mean?" (categories, fees, flow kind)
 - **marts** answer "what do I want to know?" (monthly reports)
 
-Views for staging and intermediate keep them cheap and always current. Marts
-are tables because they are what you query.
+Every layer is a view, so a transaction that arrives by push is in every
+report the moment it's stored, with no dbt run in between. At personal scale
+that costs milliseconds. (Marts used to be tables; the trade-off is in
+docs/REALTIME.md, decision 8.)
 
 ### 9. Transfers are neither income nor spending
 
@@ -300,7 +335,8 @@ fails before it reaches your real data.
 
 ### 13. GitHub Actions as the scheduler
 
-A daily batch job needs a scheduler, not a streaming system. GitHub Actions
+The daily safety net needs a scheduler, not a streaming system (the fast
+path is event-driven instead, see 17). GitHub Actions
 is free, already where the code lives, keeps logs, and has a "Run workflow"
 button for manual runs. Airflow or Dagster would be the next step at work,
 but they need a server running all the time.
@@ -332,6 +368,51 @@ apps only their creator uses. In "Testing" mode refresh tokens expire after
 The repo was empty, so there was nothing to review a change against. From
 here on, work on a branch and open a pull request: CI runs on it, and
 `main` only receives changes that pass.
+
+### 17. Near real time: push as a doorbell, batch as the safety net
+
+Gmail can notify Pub/Sub the moment a mailbox changes. The notification only
+carries a change counter, so the receiver treats it as a doorbell and asks
+Gmail's history API what arrived. Notifications can be late, duplicated or
+dropped, which is why the handler is idempotent and why the daily search
+still runs. This "fast path plus reconciliation" shape is common in
+event-driven systems. The full reasoning (locking, two watermarks, token
+checks, cost caps) is in [docs/REALTIME.md](docs/REALTIME.md).
+
+### 18. A dashboard that can't write
+
+The dashboard opens its database session with
+`default_transaction_read_only = on`, so Postgres itself rejects any write,
+whatever the code does. Its SQL lives in `dashboard/queries.py`, apart from
+the page layout, so CI can test the queries without a browser. Streamlit was
+chosen because it's Python (no second language), one dependency, and fine for
+one user; Metabase or Evidence would suit a team.
+
+---
+
+## Try it with no secrets
+
+Everything except Gmail and Supabase runs on your laptop against a
+throwaway Postgres, with synthetic emails and six months of made-up entries:
+
+```bash
+docker run -d --name finops-pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,dbt,realtime,dashboard]"
+export SUPABASE_DB_HOST=localhost SUPABASE_DB_USER=postgres SUPABASE_DB_PASSWORD=postgres \
+       SUPABASE_DB_SSLMODE=disable FINOPS_OWNER_NAME="ANDI PRATAMA"
+python scripts/load_demo_data.py      # refuses anything but a local database
+(cd dbt && dbt build)
+streamlit run src/finops/dashboard/app.py
+```
+
+To poke the push receiver locally (`PUSH_VERIFY_TOKEN=false` skips the
+token check; it's refused on Cloud Run):
+
+```bash
+PUSH_VERIFY_TOKEN=false uvicorn finops.realtime.app:app --port 8080
+curl localhost:8080/healthz
+```
 
 ---
 
@@ -371,6 +452,8 @@ Commands:
 | `finops ingest [--reprocess-known]` | Incremental load from Gmail |
 | `finops reparse [--status failed]` | Re-run parsers on stored emails, no Gmail calls |
 | `finops load-manual FILE.csv` | Upsert manual entries |
+| `finops watch` | Start or renew the Gmail push watch (daily job does this) |
+| `finops labels` | List Gmail label ids, for `GMAIL_WATCH_LABEL_IDS` |
 
 ## Adding manual entries
 
@@ -392,7 +475,8 @@ column if you want to edit it later and have the edit replace the old row.
 
 ## Known limitations
 
-- Only BCA and Permata emails are parsed. Other accounts need manual entries.
+- Only BCA and Permata emails are parsed. Other accounts (including blu by
+  BCA) need manual entries until a parser is added.
 - BCA doesn't email incoming transfers, so income into BCA (for example a
   salary) won't appear unless entered manually.
 - Permata debit card emails have no merchant name, so those land in

@@ -1,6 +1,7 @@
 # Runs on every push and pull request. It never touches your real data:
-# it starts a throwaway Postgres, loads synthetic emails into it, and builds
-# every dbt model and test on top.
+# it starts a throwaway Postgres, loads synthetic emails into it (by search
+# AND by simulated push), builds every dbt model and test on top, and renders
+# the dashboard against the result.
 name: CI
 
 on:
@@ -46,7 +47,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install
-        run: pip install -e ".[dev,dbt,realtime]"
+        run: pip install -e ".[dev,dbt,realtime,dashboard]"
 
       - name: Lint
         run: |
@@ -56,6 +57,16 @@ jobs:
       - name: Unit and integration tests
         run: pytest -v
 
+      # Adds six months of made-up manual entries on top of the test data,
+      # which also proves the no-secrets demo path still works.
+      - name: Load demo data
+        run: python scripts/load_demo_data.py
+
       - name: dbt build on the synthetic data
         working-directory: dbt
         run: dbt build
+
+      - name: Dashboard smoke test (queries + page render on the built marts)
+        env:
+          FINOPS_DASHBOARD_TEST: "1"
+        run: pytest -v tests/test_dashboard.py

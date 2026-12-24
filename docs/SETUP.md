@@ -195,6 +195,21 @@ cd dbt && set -a && source ../.env && set +a && dbt build
 `.env` is git-ignored. Double-check with `git status` that it never shows up
 as a file to commit.
 
+## Step 10. Open the dashboard
+
+```bash
+pip install -e ".[dashboard]"
+streamlit run src/finops/dashboard/app.py
+```
+
+It opens in your browser, reads the same `.env`, and refreshes every minute.
+It runs on your laptop only, because it shows your real money.
+
+## Next: near real time
+
+Once the daily pipeline works, [REALTIME.md](REALTIME.md) adds Gmail push
+notifications, so transactions arrive within seconds instead of once a day.
+
 ---
 
 ## Troubleshooting
