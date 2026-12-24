@@ -17,9 +17,9 @@ from pathlib import Path
 import pytest
 
 from finops.config import DbSettings, PipelineSettings
-from finops.db import PostgresRepository, connect, load_manual_csv, migrate
-from finops.pipeline import run_ingest
-from tests.fakes import FakeMail
+from finops.db import SYNC_LOCK_KEY, PostgresRepository, connect, load_manual_csv, migrate
+from finops.pipeline import SOURCE, renew_watch, run_ingest, run_push_sync
+from tests.fakes import FakeMail, FakePushMail
 from tests.fixtures import emails as E
 
 pytestmark = [
@@ -38,7 +38,7 @@ def conn():
     with connect(DbSettings.from_env().conninfo()) as c:
         migrate(c)
         c.execute("truncate raw.bank_transactions, raw.gmail_messages, raw.manual_transactions,"
-                  " ops.ingestion_state, ops.ingestion_runs")  # fmt: skip
+                  " ops.ingestion_state, ops.ingestion_runs, ops.gmail_sync_state")  # fmt: skip
         yield c
 
 
@@ -68,3 +68,61 @@ def test_manual_csv_import_is_idempotent(conn):
     n = load_manual_csv(conn, EXAMPLE_CSV)
     load_manual_csv(conn, EXAMPLE_CSV)
     assert conn.execute("select count(*) from raw.manual_transactions").fetchone()[0] == n
+
+
+def test_push_sync_against_postgres(conn):
+    # A bank email arriving by push, after the batch tests above loaded theirs.
+    repo = PostgresRepository(conn)
+    mail = FakePushMail(start_history=5_000)
+    renew_watch(mail, repo, "projects/p/topics/gmail", [])
+    new = replace(E.ALL[0], message_id="push-1",
+                  internal_ts=datetime(2026, 12, 14, tzinfo=UTC))  # fmt: skip
+    hid = mail.deliver(new)
+
+    stats = run_push_sync(mail, repo, PipelineSettings(), hid)
+    again = run_push_sync(mail, repo, PipelineSettings(), hid)  # Pub/Sub redelivery
+
+    assert stats["parsed"] == 1 and again["already_processed"] == 1
+    assert repo.get_history_id(SOURCE) == hid
+    row = conn.execute("select count(*) from raw.bank_transactions where message_id = 'push-1'")
+    assert row.fetchone()[0] == 1
+    last = conn.execute("select command, status from ops.ingestion_runs order by run_id desc")
+    assert last.fetchone() == ("push", "succeeded")
+
+
+def test_sync_lock_is_exclusive_across_connections(conn):
+    repo = PostgresRepository(conn)
+    with connect(DbSettings.from_env().conninfo()) as other, repo.sync_lock():
+        got = other.execute("select pg_try_advisory_lock(%s)", (SYNC_LOCK_KEY,)).fetchone()[0]
+        assert got is False  # a second process would have to wait
+    with connect(DbSettings.from_env().conninfo()) as other:
+        assert other.execute("select pg_try_advisory_lock(%s)", (SYNC_LOCK_KEY,)).fetchone()[0]
+
+
+def test_http_push_end_to_end(conn, monkeypatch):
+    """Pub/Sub envelope in, transaction row out: the whole near-real-time path
+    except Google itself (fake Gmail, real HTTP handler, real Postgres)."""
+    pytest.importorskip("fastapi")
+    import base64
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from finops.config import PushSettings
+    from finops.realtime import app as service
+
+    repo = PostgresRepository(conn)
+    mail = FakePushMail(start_history=repo.get_history_id(SOURCE) or 9_000)
+    hid = mail.deliver(replace(E.ALL[2], message_id="push-http-1",
+                               internal_ts=datetime(2026, 12, 14, 1, tzinfo=UTC)))  # fmt: skip
+    monkeypatch.setattr(service, "_gmail", lambda: mail)
+    monkeypatch.setattr(service, "_settings",
+                        lambda: (PushSettings(verify_token=False), PipelineSettings()))  # fmt: skip
+
+    data = base64.urlsafe_b64encode(json.dumps({"emailAddress": "me@x.com",
+                                                "historyId": hid}).encode()).decode()  # fmt: skip
+    r = TestClient(service.app).post("/pubsub/push", json={"message": {"data": data}})
+
+    assert r.status_code == 204
+    n = conn.execute("select count(*) from raw.bank_transactions where message_id = 'push-http-1'")
+    assert n.fetchone()[0] == 1

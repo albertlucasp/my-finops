@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from finops.gmail_client import HistoryExpiredError, MessageGoneError
 from finops.models import EmailMessage, ParsedTransaction
 
 
@@ -16,6 +18,7 @@ class FakeMail:
         self.fetched: list[str] = []
         self.queries: list[str] = []
         self.fail_on: str | None = None
+        self.deleted: set[str] = set()
 
     def list_message_ids(self, query: str):
         self.queries.append(query)
@@ -27,8 +30,47 @@ class FakeMail:
     def get_message(self, message_id: str) -> EmailMessage:
         if message_id == self.fail_on:
             raise ConnectionError("network dropped")
+        if message_id in self.deleted:
+            raise MessageGoneError(message_id)
         self.fetched.append(message_id)
         return self.messages[message_id]
+
+
+class FakePushMail(FakeMail):
+    """Adds Gmail's change history: each delivered message gets the next historyId."""
+
+    def __init__(self, messages: list[EmailMessage] | None = None, start_history: int = 100):
+        super().__init__([])
+        self.history: list[tuple[int, str]] = []  # (history_id, message_id)
+        self.history_id = start_history
+        self.oldest_kept = 0  # history at or below this has "expired"
+        self.sender_lookups: list[str] = []
+        self.watches: list[tuple[str, list[str]]] = []
+        for m in messages or []:
+            self.deliver(m)
+
+    def deliver(self, m: EmailMessage) -> int:
+        """A new email lands in the mailbox; returns the historyId it created."""
+        self.history_id += 1
+        self.messages[m.message_id] = m
+        self.history.append((self.history_id, m.message_id))
+        return self.history_id
+
+    def added_message_ids(self, start_history_id: int):
+        if start_history_id < self.oldest_kept:
+            raise HistoryExpiredError(str(start_history_id))
+        ids = [mid for hid, mid in self.history if hid > start_history_id]
+        return ids, self.history_id
+
+    def get_sender(self, message_id: str) -> str:
+        if message_id in self.deleted:
+            raise MessageGoneError(message_id)
+        self.sender_lookups.append(message_id)
+        return self.messages[message_id].sender
+
+    def watch(self, topic: str, label_ids: list[str]):
+        self.watches.append((topic, label_ids))
+        return self.history_id, datetime(2027, 1, 1, tzinfo=UTC)
 
 
 class FakeRepo:
@@ -37,6 +79,9 @@ class FakeRepo:
         self.messages: dict[str, tuple[EmailMessage, str, str | None]] = {}
         self.transactions: dict[str, ParsedTransaction] = {}
         self.runs: list[dict] = []
+        self.history_ids: dict[str, int] = {}
+        self.watch_info: dict[str, tuple] = {}
+        self.lock_depth = 0
 
     def get_watermark(self, source):
         wm = self.watermarks.get(source)
@@ -66,3 +111,21 @@ class FakeRepo:
 
     def finish_run(self, run_id, status, stats, error):
         self.runs[run_id - 1].update(status=status, stats=stats, error=error)
+
+    def get_history_id(self, source):
+        return self.history_ids.get(source)
+
+    def set_history_id(self, source, history_id):
+        self.history_ids[source] = max(history_id, self.history_ids.get(source, history_id))
+
+    def record_watch(self, source, history_id, expiration, label_ids):
+        self.history_ids.setdefault(source, history_id)
+        self.watch_info[source] = (expiration, label_ids)
+
+    @contextmanager
+    def sync_lock(self):
+        self.lock_depth += 1
+        try:
+            yield
+        finally:
+            self.lock_depth -= 1

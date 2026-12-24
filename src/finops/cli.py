@@ -4,6 +4,8 @@
   finops ingest                  pull new bank emails since the watermark
   finops reparse [--status S]    re-run parsers on stored emails (no Gmail calls)
   finops load-manual FILE.csv    upsert manual entries (e-wallet, cash, ...)
+  finops watch                   start/renew Gmail push notifications (daily)
+  finops labels                  list Gmail label ids (to pick GMAIL_WATCH_LABEL_IDS)
 
 Exit codes: 0 ok, 1 error, 2 ingest finished but some emails failed to
 parse (so the scheduled job shows red and you notice).
@@ -16,7 +18,7 @@ import logging
 import sys
 from pathlib import Path
 
-from finops.config import ConfigError, DbSettings, GmailSettings, PipelineSettings
+from finops.config import ConfigError, DbSettings, GmailSettings, PipelineSettings, PushSettings
 from finops.db import PostgresRepository, connect, load_manual_csv, migrate
 
 
@@ -41,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     manual = sub.add_parser("load-manual", help="import a manual-entries CSV")
     manual.add_argument("path", type=Path)
+    sub.add_parser("watch", help="start or renew the Gmail push watch")
+    sub.add_parser("labels", help="list Gmail label ids and names")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -61,6 +65,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.command == "labels":  # Gmail only, no database needed
+        from finops.gmail_client import GmailClient
+
+        for label_id, name in GmailClient(GmailSettings.from_env()).list_labels():
+            print(f"{label_id:<24} {name}")
+        return 0
+
     with connect(DbSettings.from_env().conninfo()) as conn:
         if args.command == "migrate":
             applied = migrate(conn)
@@ -74,9 +85,22 @@ def _run(args: argparse.Namespace) -> int:
 
             gmail = GmailClient(GmailSettings.from_env())
             settings = PipelineSettings.from_env()
-            stats = run_ingest(gmail, repo, settings, reprocess_known=args.reprocess_known)
+            # Same lock as the push service, so the two never overlap.
+            with repo.sync_lock():
+                stats = run_ingest(gmail, repo, settings, reprocess_known=args.reprocess_known)
             print(f"Ingest: {dict(stats)}")
             return 2 if stats.get("failed") else 0
+
+        if args.command == "watch":
+            from finops.gmail_client import GmailClient
+            from finops.pipeline import renew_watch
+
+            push = PushSettings.from_env(receiver=False)
+            labels = list(push.watch_label_ids)
+            expires = renew_watch(GmailClient(GmailSettings.from_env()), repo, push.topic, labels)
+            scope = f"labels {labels}" if labels else "all mail (filtered by sender)"
+            print(f"Gmail watch on {scope} active until {expires.isoformat()}")
+            return 0
 
         if args.command == "reparse":
             from finops.pipeline import run_reparse
