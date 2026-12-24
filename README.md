@@ -1,5 +1,10 @@
 # my-finops
 
+> **Branch `v2-realtime`: version 2 in development.** `main` stays as v1,
+> the daily batch pipeline. v2 keeps every v1 piece working and adds
+> near-real-time ingestion, a dashboard and the operations around them. See
+> [CHANGELOG.md](CHANGELOG.md).
+
 A personal spending and income tracker built the way a data team would build
 a production pipeline: incremental ingestion, a layered warehouse, data tests,
 CI, and a scheduler.
@@ -97,7 +102,9 @@ data teams work.
 | Test | `tests/`, `dbt/` | Parser unit tests, Postgres integration test, dbt data tests |
 | Serve | `src/finops/dashboard/` | Read-only Streamlit dashboard on the marts |
 | Schedule | `.github/workflows/daily.yml` | Renews the push watch, runs the safety-net ingest + dbt every morning |
-| CI | `.github/workflows/ci.yml` | Lint, tests, demo data, a full dbt build and a dashboard render on every push |
+| CI | `.github/workflows/ci.yml` | Lint, tests, demo data, a full dbt build, a dashboard render and a Terraform validate on every push |
+| Infrastructure | `infra/` | Terraform for every Google Cloud resource |
+| Alert | `finops health` | Last step of the daily job: red job + GitHub email when something needs you |
 
 ### Repository layout
 
@@ -111,9 +118,12 @@ dbt/                 dbt project: models, seeds (categories, rules), tests, macr
 tests/               pytest: synthetic email fixtures, fakes, unit + integration tests
 scripts/             get_refresh_token.py (one-time Gmail OAuth), load_demo_data.py
 Dockerfile           the push receiver's container
+infra/               Terraform: Pub/Sub, Cloud Run, IAM, secrets, budget
 data/                manual_transactions.example.csv (your real CSVs are git-ignored)
 docs/SETUP.md        step-by-step setup (batch)
 docs/REALTIME.md     push setup, its design decisions, and the watch-scope choice
+docs/RUNBOOK.md      what to do when an alert fires; deploys and secret rotation
+docs/adr/            one short page per architecture decision
 ```
 
 ---
@@ -454,6 +464,7 @@ Commands:
 | `finops load-manual FILE.csv` | Upsert manual entries |
 | `finops watch` | Start or renew the Gmail push watch (daily job does this) |
 | `finops labels` | List Gmail label ids, for `GMAIL_WATCH_LABEL_IDS` |
+| `finops health` | Exit 1 if a run failed or got stuck, an email failed to parse, or push needs attention |
 
 ## Adding manual entries
 

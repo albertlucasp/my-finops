@@ -126,3 +126,26 @@ def test_http_push_end_to_end(conn, monkeypatch):
     assert r.status_code == 204
     n = conn.execute("select count(*) from raw.bank_transactions where message_id = 'push-http-1'")
     assert n.fetchone()[0] == 1
+
+
+def test_health_checks(conn):
+    from finops.health import run_checks
+
+    now = datetime.now(UTC)
+    by_name = {c.name: c for c in run_checks(conn, push_configured=True, watch_all_mail=True,
+                                             now=now)}  # fmt: skip
+    # The tests above left a push run and a watch expiring in 2027.
+    assert by_name["failed runs"].ok and by_name["stuck runs"].ok
+    assert by_name["push quiet"].ok and by_name["watch expiring"].ok
+
+    conn.execute("insert into ops.ingestion_runs (command, status, started_at)"
+                 " values ('push', 'failed', now())")  # fmt: skip
+    conn.execute("insert into ops.ingestion_runs (command, status, started_at)"
+                 " values ('ingest', 'running', now() - interval '3 hours')")  # fmt: skip
+    later = {c.name: c for c in run_checks(conn, True, True, now=now + timedelta(days=3))}
+    assert not later["push quiet"].ok  # nothing pushed for three days
+    again = {c.name: c for c in run_checks(conn, True, True, now=now)}
+    assert not again["failed runs"].ok and not again["stuck runs"].ok
+
+    # Leave the run log clean for dbt and the dashboard test that follow.
+    conn.execute("delete from ops.ingestion_runs where status in ('failed', 'running')")

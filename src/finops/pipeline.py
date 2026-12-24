@@ -112,7 +112,10 @@ def _load_one(mail: MailSource, repo: Repository, message_id: str, stats: Counte
     repo.save_message(msg, outcome.status, outcome.note, PARSER_VERSION, outcome.transaction)
     stats[outcome.status] += 1
     if outcome.status in ("failed", "unsupported"):
-        log.warning("%s %s (%s): %s", outcome.status, message_id, msg.subject, outcome.note)
+        # The note can quote a value from the email (e.g. an unreadable amount),
+        # so it stays in raw.gmail_messages.parse_note and out of the logs.
+        log.warning("%s %s (%s); see raw.gmail_messages.parse_note", outcome.status,
+                    message_id, msg.subject)  # fmt: skip
     return msg
 
 

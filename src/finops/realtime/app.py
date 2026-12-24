@@ -21,7 +21,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 from functools import lru_cache
 from typing import Any
 
@@ -29,10 +28,11 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 
 from finops.config import DbSettings, GmailSettings, PipelineSettings, PushSettings
 from finops.db import PostgresRepository, connect
+from finops.logs import setup_logging
 from finops.pipeline import run_push_sync
 
+setup_logging()
 log = logging.getLogger("finops.realtime")
-logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 
 app = FastAPI(title="finops push receiver", docs_url=None, redoc_url=None)
 
@@ -108,12 +108,25 @@ async def pubsub_push(request: Request, authorization: str | None = Header(None)
         log.error("Dropping notification for a mailbox this service doesn't own")
         return Response(status_code=204)
 
+    # Pub/Sub counts deliveries when a dead-letter policy is set. A rising
+    # count means the same notification keeps failing: worth a warning
+    # before it is parked in the dead-letter topic.
+    attempt = int(envelope.get("deliveryAttempt") or 1)
+    fields = {"history_id": note["historyId"], "delivery_attempt": attempt,
+              "pubsub_message_id": envelope.get("message", {}).get("messageId")}  # fmt: skip
+    if attempt > 3:
+        log.warning("Notification is being retried", extra={"fields": fields})
+
     # Plain `def` work inside an async endpoint would block the event loop;
     # FastAPI runs sync code in a worker thread when we hand it over like this.
     from starlette.concurrency import run_in_threadpool
 
-    stats = await run_in_threadpool(_sync, note["historyId"], pipeline_settings)
-    log.info("historyId %s -> %s", note["historyId"], dict(stats))
+    try:
+        stats = await run_in_threadpool(_sync, note["historyId"], pipeline_settings)
+    except Exception:
+        log.exception("Sync failed; Pub/Sub will retry", extra={"fields": fields})
+        raise
+    log.info("Sync done", extra={"fields": fields | {"stats": dict(stats)}})
     return Response(status_code=204)
 
 
